@@ -1,0 +1,14 @@
+{
+	"name": "Nouveau en ville",
+	"short_name": "Nouveau en ville",
+	"start_url": "./",
+	"scope": "./",
+	"display": "fullscreen",
+	"orientation": "landscape",
+	"background_color": "#0e1022",
+	"theme_color": "#161a33",
+	"icons": [
+		{ "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+		{ "src": "icone-512.png", "sizes": "512x512", "type": "image/png" }
+	]
+}
