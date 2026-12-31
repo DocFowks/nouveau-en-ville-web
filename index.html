@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="fr">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Nouveau en ville</title>
+		<meta name="description" content="Tu descends du bus avec une valise. Trouve un toit, un travail, des amis, et règle le reste à ta façon. À jouer dans le navigateur.">
+		<meta name="theme-color" content="#161a33">
+		<link rel="icon" href="icone-192.png">
+		<link rel="apple-touch-icon" href="icone-192.png">
+		<style>
+html, body, #canvas { margin: 0; padding: 0; border: 0; }
+body { background: #0e1022; overflow: hidden; touch-action: none; }
+#canvas { display: block; }
+#canvas:focus { outline: none; }
+
+/* La même place et la même taille que l'écran-titre, qui prend la suite : 1920 × 1080, bandes comprises. */
+#attente {
+	--u: min(100vw / 1920, 100vh / 1080);
+	position: fixed; inset: 0; background: #0e1022; transition: opacity .35s;
+	font: 700 calc(30 * var(--u)) / 1.35 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif; color: #fff;
+}
+#attente.fini { opacity: 0; pointer-events: none; }
+#cadre {
+	position: absolute; inset: 0; margin: auto; width: calc(1920 * var(--u)); height: calc(1080 * var(--u)); overflow: hidden;
+	background: linear-gradient(90deg, #161a33f2, #161a33b3 45%, #161a3340), #161a33 url(fond.webp) center / cover;
+}
+#cadre > * { position: absolute; left: calc(130 * var(--u)); }
+#plaque { top: calc(330 * var(--u)); height: calc(172 * var(--u)); }
+#voie {
+	top: calc(548 * var(--u)); width: calc(660 * var(--u)); height: calc(26 * var(--u)); box-sizing: border-box; overflow: hidden;
+	background: #262336; border: calc(5 * var(--u)) solid #111118; border-radius: calc(13 * var(--u));
+}
+#plein { height: 100%; background: #f26b1d; transform: scaleX(0); transform-origin: left; transition: transform .2s linear; }
+/* Une raie qui passe : le navigateur l'anime même quand le moteur travaille. */
+#raie {
+	position: absolute; top: 0; left: 0; height: 100%; width: calc(140 * var(--u));
+	background: linear-gradient(115deg, transparent 30%, #ffffff66 30% 70%, transparent 70%); animation: passe 1.4s linear infinite;
+}
+@keyframes passe { from { transform: translateX(-100%); } to { transform: translateX(560%); } }
+@media (prefers-reduced-motion: reduce) { #raie { animation: none; opacity: 0; } }
+#mot { top: calc(596 * var(--u)); width: calc(780 * var(--u)); font-size: max(calc(30 * var(--u)), 13px); text-shadow: 0 0 calc(8 * var(--u)) #111118; }
+#encore {
+	top: calc(740 * var(--u)); padding: calc(14 * var(--u)) calc(40 * var(--u)); border: calc(5 * var(--u)) solid #111118; border-radius: calc(12 * var(--u));
+	cursor: pointer; background: #f26b1d; color: #fff; font: inherit; font-size: max(calc(34 * var(--u)), 14px);
+}
+#encore:focus-visible { outline: calc(4 * var(--u)) solid #ffd166; }
+		</style>
+		
+	</head>
+	<body>
+		<canvas id="canvas"></canvas>
+		<div id="attente">
+			<div id="cadre">
+				<img id="plaque" alt="Nouveau en ville">
+				<div id="voie"><div id="plein"></div><div id="raie"></div></div>
+				<div id="mot" role="status"></div>
+				<button id="encore" type="button" hidden></button>
+			</div>
+		</div>
+		<noscript>Ce jeu a besoin de JavaScript. This game needs JavaScript.</noscript>
+
+		<script>
+// Un écran très fin (4K, Retina) demanderait quatre fois plus de calcul pour une image à peine plus nette : au plus 1440 lignes.
+(() => {
+	const real = Object.getOwnPropertyDescriptor(Window.prototype, 'devicePixelRatio') ?? Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+	if (real?.get) Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => Math.min(real.get.call(window), Math.max(1, 1440 / window.innerHeight)) });
+})();
+
+// À la première visite, le navigateur traduit chaque programme graphique 3D, une seconde pièce. Godot en prépare que ce jeu n'emploie jamais :
+// matières d'office et foules en un seul dessin (MultiMesh), à qui l'on donne des programmes vides. Les autres perdent les lumières que le jeu
+// n'a pas : lampes, halos et brume du moteur. Si l'un d'eux arrive un jour dans le jeu, l'enlever d'ici.
+(() => {
+	if (!window.WebGL2RenderingContext) return;
+	const proto = WebGL2RenderingContext.prototype;
+	const send = proto.shaderSource;
+	proto.shaderSource = function (shader, source) {
+		if (source.includes('uniform SceneDataBlock')) {
+			if (/^#define USE_INSTANCING$/m.test(source) || !/^#define MATERIAL_UNIFORMS_USED$/m.test(source)) {
+				source = this.getShaderParameter(shader, this.SHADER_TYPE) === this.FRAGMENT_SHADER
+					? '#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }'
+					: '#version 300 es\nvoid main() { gl_Position = vec4(0.0); }';
+			} else {
+				const gone = ['LIGHT_OMNI', 'LIGHT_SPOT', 'LIGHT_AREA', 'LIGHTMAP', 'REFLECTION_PROBE', 'FOG'];
+				if (/^#define MODE_UNSHADED$/m.test(source)) gone.push('LIGHT_DIRECTIONAL');
+				// Toujours dans le même ordre : deux programmes devenus pareils ne se traduisent qu'une fois.
+				const none = gone.map((what) => `#define DISABLE_${what}\n`).join('');
+				source = source.replace(new RegExp(`^#define (USE_RADIANCE_MAP|DISABLE_(${gone.join('|')}))\r?\n`, 'gm'), '').replace(/^#version 300 es\r?\n/, (first) => first + none);
+			}
+		}
+		return send.call(this, shader, source);
+	};
+	// À chaque image, le moteur demande si la découpe d'écran est allumée ; le navigateur attend alors la carte graphique, 4 ms sur 10. On le sait déjà.
+	const SCISSOR = 0x0C11;
+	const cut = new WeakMap();
+	for (const [name, on] of [['enable', true], ['disable', false]]) {
+		const real = proto[name];
+		proto[name] = function (what) { if (what === SCISSOR) cut.set(this, on); real.call(this, what); };
+	}
+	const ask = proto.getParameter;
+	proto.getParameter = function (what) { return what === SCISSOR ? cut.get(this) ?? false : ask.call(this, what); };
+})();
+
+// La musique : le navigateur la charge à la demande et la décode hors du jeu. Appelée par src/audio/web_song.gd et songbook.gd.
+window.jeu_musique = (() => {
+	const files = new Map(); // fichier -> promesse de son adresse en mémoire : un morceau déjà venu repart à n'importe quel endroit sans attendre
+	const slots = new Map();
+	const get = (file) => {
+		if (!files.has(file)) {
+			const got = fetch(file).then((answer) => (answer.ok ? answer.blob() : Promise.reject(new Error(answer.status)))).then((data) => URL.createObjectURL(data));
+			got.catch(() => files.delete(file));
+			files.set(file, got);
+		}
+		return files.get(file);
+	};
+	const slot = (n) => {
+		if (!slots.has(n)) {
+			const one = { audio: new Audio(), file: '', from: 0, turn: 0, ready: false, wanted: false, held: false, over: false };
+			one.audio.preload = 'auto';
+			one.audio.onended = () => { one.over = one.wanted; one.wanted = false; };
+			slots.set(n, one);
+		}
+		return slots.get(n);
+	};
+	// Refusé tant que le joueur n'a rien touché : on réessaie à son premier geste.
+	const go = (one) => {
+		if (one.ready && one.wanted && !one.held && !document.hidden && one.audio.paused) one.audio.play().catch(() => {});
+	};
+	const all = () => slots.forEach(go);
+	for (const gesture of ['pointerdown', 'pointerup', 'keydown', 'touchend']) window.addEventListener(gesture, all, true);
+	document.addEventListener('visibilitychange', () => { if (document.hidden) slots.forEach((one) => one.audio.pause()); else all(); });
+	const load = async (one, file, from) => {
+		const turn = ++one.turn;
+		one.from = from;
+		one.over = false;
+		if (one.ready && one.file === file) {
+			if (Math.abs(one.audio.currentTime - from) > 0.05) one.audio.currentTime = from;
+			return go(one);
+		}
+		one.ready = false;
+		one.audio.pause();
+		let url;
+		try { url = await get(file); } catch { if (one.wanted && turn === one.turn) setTimeout(() => { if (turn === one.turn) load(one, file, from); }, 5000); return; }
+		if (turn !== one.turn) return;
+		one.audio.src = url;
+		one.audio.currentTime = from;
+		one.file = file;
+		one.ready = true;
+		go(one);
+	};
+	return {
+		play: (n, file, from) => { const one = slot(n); one.wanted = true; load(one, file, from); },
+		cue: (n, file, from) => { const one = slot(n); one.wanted = false; one.audio.pause(); load(one, file, from); },
+		stop: (n) => { const one = slot(n); one.wanted = false; one.turn++; one.audio.pause(); },
+		hold: (n, on) => { const one = slot(n); one.held = on; if (on) one.audio.pause(); else go(one); },
+		volume: (n, loud) => { slot(n).audio.volume = Math.min(Math.max(loud, 0), 1); },
+		at: (n) => { const one = slot(n); return one.ready ? one.audio.currentTime : one.from; },
+		over: (n) => { const one = slot(n); const said = one.over; one.over = false; return said; },
+		close: (n) => { const one = slots.get(n); if (one) { one.wanted = false; one.turn++; one.audio.pause(); one.audio.removeAttribute('src'); slots.delete(n); } },
+		fetch: (file) => { get(file).catch(() => {}); },
+		state: () => [...slots.values()].map((one) => ({ file: one.file, plays: !one.audio.paused, at: one.audio.currentTime, loud: one.audio.volume })),
+	};
+})();
+
+// Ce qui est gravé sur les touches, pour les aides à l'écran (src/core/controls.gd) : le navigateur le dit (Edge, Chrome) ; ailleurs on part
+// de la langue, puis on apprend à chaque lettre tapée.
+window.jeu_clavier = (() => {
+	const signs = {};
+	const guess = { fr: { KeyA: 'Q', KeyQ: 'A', KeyW: 'Z', KeyZ: 'W', KeyM: ',', Semicolon: 'M' }, de: { KeyY: 'Z', KeyZ: 'Y' } };
+	const tongue = navigator.language || '';
+	Object.assign(signs, /^(fr|fr-FR|fr-BE)$/i.test(tongue) ? guess.fr : (/^de/i.test(tongue) ? guess.de : {}));
+	const learn = (code, sign) => { if (/^(Key.|Semicolon|Comma|Period|Slash|Quote|Bracket.*|Backslash|Minus|Equal|Backquote)$/.test(code) && sign?.length === 1 && sign.trim()) signs[code] = sign.toUpperCase(); };
+	navigator.keyboard?.getLayoutMap?.().then((map) => map.forEach((sign, code) => learn(code, sign))).catch(() => {});
+	window.addEventListener('keydown', (event) => { if (!event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) learn(event.code, event.key); }, true);
+	return { sign: (code) => signs[code] ?? '' };
+})();
+
+// En plein écran, Échap reste une touche du jeu (Edge, Chrome) : on en sort en la gardant appuyée, ou avec F11.
+document.addEventListener('fullscreenchange', () => { window.jeu_page?.screen?.(document.fullscreenElement !== null); if (document.fullscreenElement) navigator.keyboard?.lock?.(['Escape']).catch(() => {}); else navigator.keyboard?.unlock?.(); });
+
+// L'onglet passe derrière ou se ferme : le jeu enregistre la partie, puis fait un dernier tour pour l'écrire. Les bruits se taisent.
+(() => {
+	const ask = window.requestAnimationFrame.bind(window);
+	let next = null;
+	window.requestAnimationFrame = (turn) => { const id = ask((at) => { next = null; turn(at); }); next = { id, turn }; return id; };
+	const sounds = [];
+	const Real = window.AudioContext;
+	if (Real) window.AudioContext = class extends Real { constructor(...how) { super(...how); sounds.push(this); } };
+	document.addEventListener('visibilitychange', () => {
+		for (const one of sounds) (document.hidden ? one.suspend() : one.resume()).catch(() => {});
+		if (!document.hidden || !window.jeu_page?.leave) return;
+		window.jeu_page.leave();
+		if (next) {
+			const { id, turn } = next;
+			cancelAnimationFrame(id);
+			next = null;
+			turn(performance.now());
+		}
+	});
+})();
+		</script>
+		<script src="index.js"></script>
+		<script>
+(() => {
+	const config = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12271356,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+	// Notre propre base IndexedDB : avec celle d'office (« /userfs »), deux jeux du même site effacent la sauvegarde l'un de l'autre.
+	// Suit config/name de project.godot. Ne plus jamais changer : les sauvegardes déjà faites seraient perdues.
+	config.persistentPaths = ['/userfs/godot/app_userdata/Nouveau en ville'];
+	// Les mêmes langues que le jeu ; l'anglais pour tous les autres.
+	const told = {
+		fr: { load: 'Le bus arrive…', ready: 'Terminus, tout le monde descend…', again: 'Réessayer', net: 'Le chargement s\'est interrompu. Vérifie ta connexion, puis réessaie.',
+			old: 'Ton navigateur ne sait pas afficher ce jeu : il lui faut WebGL 2. Mets-le à jour, ou essaie avec Edge, Chrome ou Firefox.' },
+		en: { load: 'The bus is coming…', ready: 'Last stop, everybody off…', again: 'Try again', net: 'Loading was interrupted. Check your connection, then try again.',
+			old: 'Your browser cannot show this game: it needs WebGL 2. Update it, or try Edge, Chrome or Firefox.' },
+	};
+	const tongue = (navigator.language || '').slice(0, 2).toLowerCase() === 'fr' ? 'fr' : 'en';
+	const words = told[tongue];
+	document.documentElement.lang = tongue;
+	const at = (id) => document.getElementById(id);
+	at('plaque').src = `plaque_${tongue}.webp`;
+	if (tongue === 'en') document.title = at('plaque').alt = 'New in Town';
+	const show = (ratio) => { at('plein').style.transform = `scaleX(${Math.min(Math.max(ratio, 0), 1)})`; };
+	const fail = (text, error) => {
+		if (error) console.error(error);
+		at('voie').hidden = true;
+		at('mot').textContent = text;
+		at('encore').textContent = words.again;
+		at('encore').hidden = false;
+		at('encore').onclick = () => location.reload();
+		at('encore').focus();
+	};
+	// Le jeu appelle done() quand son écran-titre est dessiné, et pose leave et screen (src/core/game.gd).
+	window.jeu_page = {
+		leave: null,
+		screen: null,
+		done: () => {
+			if (!at('attente')) return;
+			window.removeEventListener('unhandledrejection', lost);
+			show(1);
+			at('attente').classList.add('fini');
+			setTimeout(() => at('attente')?.remove(), 400);
+			at('canvas').focus();
+		},
+	};
+	at('mot').textContent = words.load;
+	// Godot ne rend pas l'échec du moteur lui-même (index.wasm) à startGame : il se perdrait, et la barre resterait là pour toujours.
+	const lost = ({ reason }) => { if (/failed (to|loading)|network|load failed/i.test(String(reason?.message ?? reason))) fail(words.net); };
+	if (typeof Engine === 'undefined') return fail(words.net);
+	if (Engine.getMissingFeatures({ threads: false }).length > 0) return fail(words.old);
+	window.addEventListener('unhandledrejection', lost);
+	new Engine(config).startGame({
+		onProgress: (got, total) => {
+			if (total > 0) show(0.9 * got / total);
+			if (got >= total && total > 0) at('mot').textContent = words.ready;
+		},
+	}).catch((error) => fail(words.net, error));
+})();
+		</script>
+	</body>
+</html>
+
